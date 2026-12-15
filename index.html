@@ -440,6 +440,9 @@ if (cb && state.mode === 'pan') { cb.classList.toggle('au-on', showAu); cb.class
 .tl-enter { position: absolute; top: 8px; right: 10px; height: 22px; line-height: 20px; padding: 0 8px; box-sizing: border-box; border: 1px solid var(--crt-ink); font-size: 12px; font-weight: 900; letter-spacing: 0.08em; cursor: pointer; user-select: none; z-index: 5; }
 .confirm-box.fx-top { bottom: auto; top: 8px; }
 .confirm-box.vol-top { bottom: auto; top: 8px; }
+#panAutoPanel .au-top { position: absolute !important; top: 8px !important; left: 10px !important; right: auto !important; bottom: auto !important; width: auto !important; height: 20px !important; display: flex !important; flex-direction: row !important; align-items: center !important; gap: 6px !important; font-size: 14px; z-index: 5; }
+#panAutoPanel .au-top .au-db { position: static !important; padding: 0 4px; height: 20px; line-height: 20px; white-space: nowrap; }
+#panAutoPanel .au-top .au-box { position: static !important; flex: 0 0 auto !important; width: auto !important; min-width: 22px; height: 20px !important; box-sizing: border-box; border: 1px solid var(--crt-ink); background: rgba(0,0,0,0.1); display: flex !important; align-items: center; justify-content: center; font-size: 14px; cursor: pointer; user-select: none; }
 #helpPanel .hp-tri-u, #helpPanel .hp-tri-d { position:absolute; bottom:4px; width:0; height:0; border-left:11px solid transparent; border-right:11px solid transparent; cursor:pointer; }
 #helpPanel .hp-tri-u { left:calc(50% - 27px); border-bottom:14px solid var(--crt-ink); }
 #helpPanel .hp-tri-d { left:calc(50% + 5px); border-top:14px solid var(--crt-ink); }
@@ -3270,9 +3273,16 @@ state.padAudio[destKey] = 'Slice ' + originalName;
   function helpPos(g) { const p = g < 4 ? 0 : 1; for (let r = 0; r < 2; r++) { const c = HELP_PAGES[p][r].indexOf(g); if (c >= 0) return { p: p, r: r, c: c }; } return { p: 0, r: 0, c: 0 }; }
     function helpTextPage() { const h = state.help; if (!h) return false; return (h.lvl === 3 && (!helpSub() || !!h.v)) || (h.lvl === 2 && !helpItems()); }
   function helpScrollEl() { return document.querySelector('#helpPanel .hp-body, #helpPanel .hp-keys'); }
+  function helpTriSync() {
+    const el = helpScrollEl(), u = document.querySelector('#helpPanel .hp-tri-u'), d = document.querySelector('#helpPanel .hp-tri-d');
+    if (!el || !u || !d) return;
+    const can = el.scrollHeight > el.clientHeight + 1;
+    u.style.display = (can && el.scrollTop > 0) ? '' : 'none';
+    d.style.display = (can && el.scrollTop + el.clientHeight < el.scrollHeight - 1) ? '' : 'none';
+  }
   function helpScroll(dir) {
     const h = state.help, el = helpScrollEl(); if (!h || !el) return;
-    el.scrollTop += dir * 40; h.sc = el.scrollTop;
+    el.scrollTop += dir * 40; h.sc = el.scrollTop; helpTriSync();
   }
   function helpMove(dx, dy) {
     const h = state.help;
@@ -3320,7 +3330,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     if (h.scKey !== key) { h.scKey = key; h.sc = 0; }
     if (helpTextPage()) {
       if (!el.querySelector('.hp-tri-u')) el.insertAdjacentHTML('beforeend', '<div class="hp-tri-u" data-hp="kup"></div><div class="hp-tri-d" data-hp="kdn"></div>');
-      const se = helpScrollEl(); if (se) se.scrollTop = h.sc || 0;
+      const se = helpScrollEl(); if (se) se.scrollTop = h.sc || 0; helpTriSync();
     }
   }
   function renderHelpSub() {
@@ -4726,6 +4736,188 @@ state.padAudio[destKey] = 'Slice ' + originalName;
       if ((idx > 0 && t - d.pts[idx - 1].t < 0.004) || (idx < d.pts.length && d.pts[idx].t - t < 0.004)) return;
       d.pts.splice(idx, 0, { t: t, a: a }); d.sel = idx; d.focus = 'pts'; d.move = false;
       render();
+    });
+  })();
+  // ===== MOUSE: MICROCORTE, VOLUMEN Y PANORAMA AUTOMATIZAR, BANK =====
+  (function initMouseStage3() {
+    // --- MICROCORTE: arrastrar cursores y mover la cabeza de reproduccion ---
+    const bar = document.getElementById('microCutBar');
+    if (bar) bar.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || state.mode !== 'microCut' || state.phase !== 'timeline' || state.help) return;
+      e.preventDefault();
+      const dur = state.microDuration || MICROCUT_DEFAULT_DURATION;
+      const z = state.microZoom || 1, span = dur / z;
+      const lastPos = (state.microView === 'play') ? mcPlayPos() : ((state.microLast === 'end') ? state.microEnd : state.microStart);
+      const vs = (state.microView === 'mouse' && state.microVs != null) ? state.microVs : Math.max(0, Math.min(dur - span, lastPos - span / 2));
+      const r = bar.getBoundingClientRect();
+      const toMs = (ev) => vs + ((ev.clientX - r.left) / r.width) * span;
+      const px = (ms) => r.left + ((ms - vs) / span) * r.width;
+      const dS = Math.abs(e.clientX - px(state.microStart)), dE = Math.abs(e.clientX - px(state.microEnd));
+      let which = null;
+      if (Math.min(dS, dE) <= 9) which = (dS < dE || (dS === dE && state.microLast !== 'end')) ? 'start' : 'end';
+      state.microVs = vs; state.microView = 'mouse';
+      const apply = (ev) => {
+        const ms = Math.max(0, Math.min(dur, Math.round(toMs(ev))));
+        if (which === 'start') { state.microStart = Math.max(0, Math.min(state.microEnd - 1, ms)); state.microPlay = null; state.microLast = 'start'; }
+        else if (which === 'end') { state.microEnd = Math.max(state.microStart + 1, Math.min(dur, ms)); state.microLast = 'end'; }
+        else { state.microPlay = ms; state.microShow = null; }
+        renderMicroCutPanel();
+      };
+      apply(e);
+      fxMouseDrag(apply, () => {});
+    });
+
+    // --- VOLUMEN / PANORAMA automatizar: arrastrar puntos, doble clic agrega ---
+    function autoMouse(o) {
+      const cv = document.getElementById(o.cv), ap = document.getElementById(o.panel); if (!cv || !ap) return;
+      const geo = () => { const W = ap.clientWidth, H = ap.clientHeight; return { W: W, H: H, xL: 24, xR: W - 24, yT: 30, yB: H - 16 }; };
+      const xy = (e) => { const r = cv.getBoundingClientRect(), g = geo(); return { x: (e.clientX - r.left) * g.W / r.width, y: (e.clientY - r.top) * g.H / r.height, g: g, sy: g.H / r.height }; };
+      const Yof = (g, v) => g.yT + 12 + o.pos(v) * (g.yB - g.yT - 12);
+      const valOf = (g, y) => o.val(Math.max(0, Math.min(1, (y - (g.yT + 12)) / (g.yB - g.yT - 12))));
+      const live = () => state.mode === o.mode && state.phase === o.phase && !confirming && o.draft();
+      cv.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || !live()) return;
+        const d = o.draft(), p = xy(e), g = p.g;
+        let best = -1, bd = 1e9;
+        d.pts.forEach((q, i) => { const dd = Math.hypot(g.xL + q.t * (g.xR - g.xL) - p.x, Yof(g, q[o.key]) - p.y); if (dd < bd) { bd = dd; best = i; } });
+        if (best < 0 || bd > 14) return;
+        e.preventDefault();
+        d.sel = best; d.focus = 'pts'; d.move = true; render();
+        fxMouseDrag((ev) => {
+          if (!live()) return;
+          const q = xy(ev), pt = d.pts[best];
+          const lo = best > 0 ? d.pts[best - 1].t : 0, hi = best < d.pts.length - 1 ? d.pts[best + 1].t : 1;
+          pt.t = autoClamp(Math.round(((q.x - g.xL) / (g.xR - g.xL)) * 10000) / 10000, lo, hi);
+          pt[o.key] = o.round(valOf(g, q.y));
+          o.sync(); render();
+        }, () => { if (o.draft()) { o.draft().move = false; render(); } });
+      });
+      cv.addEventListener('dblclick', (e) => {
+        if (!live()) return;
+        const d = o.draft(); if (d.pts.length >= 32) return;
+        const p = xy(e), g = p.g;
+        const t = autoClamp(Math.round(((p.x - g.xL) / (g.xR - g.xL)) * 10000) / 10000, 0, 1);
+        if (d.pts.some(q => Math.abs(q.t - t) < 0.004)) return;
+        let i = 0; while (i < d.pts.length && d.pts[i].t < t) i++;
+        const np = { t: t }; np[o.key] = o.round(valOf(g, p.y));
+        d.pts.splice(i, 0, np);
+        d.sel = i; d.focus = 'pts'; d.move = false;
+        o.sync(); render();
+      });
+    }
+    autoMouse({ cv: 'autoCv', panel: 'autoPanel', mode: 'volume', phase: 'auto', key: 'db', draft: () => autoDraft,
+      pos: db => dbToFaderPos(db), val: pos => faderPosToDb(pos), round: v => autoClamp(Math.round(v * 10) / 10, FADER_MIN_DB, FADER_MAX_DB), sync: () => autoSync() });
+    autoMouse({ cv: 'panAutoCv', panel: 'panAutoPanel', mode: 'pan', phase: 'panauto', key: 'v', draft: () => pnDraft,
+      pos: v => 1 - (v + 100) / 200, val: pos => (1 - pos) * 200 - 100, round: v => autoClamp(Math.round(v), -100, 100), sync: () => pnSync() });
+
+    // --- BANK: doble clic = Enter (cambia a la otra letra) ---
+    document.querySelectorAll('.bank-panel-widget .key-btn[data-bank], .key-btn[data-hi]').forEach(btn => {
+      btn.addEventListener('dblclick', () => {
+        if (state.help || state.peek || state.isEditingTitle || confirming) return;
+        const m = state.mode, ph = state.phase;
+        const ok = m === 'normal' || ((ph === 'origin' || ph === 'dest') && ['move', 'swap', 'copy', 'consolidate', 'effects', 'volume', 'pan', 'adjust', 'export'].includes(m));
+        if (!ok) return;
+        bankBlinkStopped = true; setBankBlinking(false);
+        selectBank(BANKS[(BANKS.indexOf(state.bank) + 4) % 8]);
+      });
+    });
+  })();
+  // ===== MOUSE: SLICE (fraccion y usar) =====
+  (function initSliceMouse() {
+    sliceFractionRow.addEventListener('click', (e) => {
+      const el = e.target.closest('.slice-fraction');
+      if (!el || state.mode !== 'slice' || state.phase !== 'fraction') return;
+      state.fraction = el.dataset.fraction; render();
+    });
+    sliceFractionRow.querySelectorAll('.slice-fraction').forEach(el => { el.style.cursor = 'pointer'; });
+    const useRow = document.getElementById('sliceUseRow');
+    useRow.style.cursor = 'ns-resize';
+    useRow.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !e.target.closest('.slice-use-box, .slice-use-arrow') || state.mode !== 'slice' || state.phase !== 'use') return;
+      e.preventDefault();
+      const opts = []; for (let i = 1; i <= getMaxUseCount(); i++) opts.push(i); opts.push('all');
+      const i0 = Math.max(0, opts.indexOf(state.useCount)), y0 = e.clientY;
+      fxMouseDrag((ev) => {
+        if (state.mode !== 'slice' || state.phase !== 'use') return;
+        const i = Math.max(0, Math.min(opts.length - 1, i0 + Math.round((y0 - ev.clientY) / 14)));
+        if (opts[i] !== state.useCount) { state.useCount = opts[i]; render(); }
+      }, () => {});
+    });
+  })();
+  // ===== MOUSE: PATRONES =====
+  (function initPatternMouse() {
+    const $ = (id) => document.getElementById(id);
+    const inP = (ph) => state.mode === 'pattern' && state.phase === ph && !confirming;
+    $('pmBlockGrabar').addEventListener('click', () => { if (!inP('menu')) return; state.patternMenuIndex = 0; simKey('Enter'); });
+    $('pmBlockEditar').addEventListener('click', () => { if (!inP('menu')) return; state.patternMenuIndex = 1; simKey('Enter'); });
+    const RS = {
+      metrica: { id: 'prsBlockMetrica', vals: [3, 4, 5, 6, 7, 8, 9], get: () => state.patternBeats || 4, set: (v) => { state.patternBeats = v; } },
+      compas: { id: 'prsBlockCompas', vals: [1, 2, 3, 4], get: () => state.patternBars, set: (v) => { state.patternBars = v; } },
+      cuantizar: { id: 'prsBlockCuant', vals: ['libre', '1/4', '1/8', '1/16', '1/32'], get: () => state.patternQuantize, set: (v) => { state.patternQuantize = v; } }
+    };
+    Object.keys(RS).forEach((k) => {
+      const o = RS[k], el = $(o.id);
+      el.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || !inP('recselect')) return;
+        e.preventDefault();
+        state.patternSelectedOption = k; state.patternEditingOption = false; render();
+        const i0 = Math.max(0, o.vals.indexOf(o.get())), y0 = e.clientY;
+        let moved = false;
+        fxMouseDrag((ev) => {
+          if (!inP('recselect')) return;
+          if (Math.abs(ev.clientY - y0) >= 4) moved = true;
+          if (!moved) return;
+          const i = Math.max(0, Math.min(o.vals.length - 1, i0 + Math.round((y0 - ev.clientY) / 14)));
+          if (o.vals[i] !== o.get()) { o.set(o.vals[i]); render(); }
+        }, () => {
+          if (moved || !inP('recselect')) return;
+          o.set(o.vals[(i0 + 1) % o.vals.length]); render();
+        });
+      });
+    });
+    $('prsBlockConfirm').addEventListener('click', () => {
+      if (!inP('recselect')) return;
+      state.patternSelectedOption = 'confirmar'; state.patternEditingOption = false; confirmRecSelect();
+    });
+    [['patternRecEnsayar', 0], ['patternRecBorrar', 1], ['patternRecConfirmar', 2]].forEach(([id, idx]) => {
+      $(id).addEventListener('click', () => {
+        if (!inP('rec') || state.patternCountdown !== null) return;
+        state.patternRecActionsIndex = idx; simKey('Enter');
+      });
+    });
+    $('pspBlockConfirm').addEventListener('click', () => { if (inP('patternSelectPads')) simKey('Enter'); });
+  })();
+  // ===== TOQUE: PADS CON VARIOS DEDOS (pointer events) =====
+  (function initPadPointers() {
+    document.querySelectorAll('.pad').forEach((pad) => {
+      const padId = pad.dataset.pad;
+      pad.style.touchAction = 'none';
+      pad.style.webkitUserSelect = 'none'; pad.style.userSelect = 'none'; pad.style.webkitTouchCallout = 'none';
+      const held = {};
+      // el mousedown antiguo ya no dispara el sonido (lo hace pointerdown, uno por dedo)
+      pad.addEventListener('mousedown', (e) => { e.stopImmediatePropagation(); });
+      pad.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        try { pad.setPointerCapture(e.pointerId); } catch (err) {}
+        pad.classList.add('active');
+        const selecting = (isLineMode() && (state.phase === 'origin' || state.phase === 'dest')) ||
+          (state.mode === 'padMode' && state.phase === 'select') ||
+          (state.mode === 'groups' && state.currentGroupDraft) ||
+          (state.mode === 'delete' && (state.phase === 'multi' || state.phase === 'choose'));
+        if (selecting) return;
+        const key = state.bank + padId;
+        held[e.pointerId] = key;
+        handlePadTrigger(key);
+      });
+      const up = (e) => {
+        const key = held[e.pointerId];
+        delete held[e.pointerId];
+        if (Object.keys(held).length === 0) pad.classList.remove('active');
+        if (key) releasePad(key);
+      };
+      pad.addEventListener('pointerup', up);
+      pad.addEventListener('pointercancel', up);
+      pad.addEventListener('contextmenu', (e) => { e.preventDefault(); });
     });
   })();
   // ===== EFECTOS =====
@@ -7802,7 +7994,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     let i = MC_ZOOMS.indexOf(state.microZoom || 1); if (i < 0) i = 0;
     const n = Math.max(0, Math.min(MC_ZOOMS.length - 1, i + dir));
     if (dir > 0 && dur / MC_ZOOMS[n] < 20) return;
-    state.microZoom = MC_ZOOMS[n];
+    state.microZoom = MC_ZOOMS[n]; if (state.microView === 'mouse') state.microView = '';
     renderMicroCutPanel();
   }
   window.addEventListener('keydown', (e) => {
@@ -7946,7 +8138,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     const dur = state.microDuration || MICROCUT_DEFAULT_DURATION;
     const z = state.microZoom || 1, span = dur / z;
     const lastPos = (state.microView === 'play') ? mcPlayPos() : ((state.microLast === 'end') ? state.microEnd : state.microStart);
-    const vs = Math.max(0, Math.min(dur - span, lastPos - span / 2));
+    const vs = (state.microView === 'mouse' && state.microVs != null) ? Math.max(0, Math.min(dur - span, state.microVs)) : Math.max(0, Math.min(dur - span, lastPos - span / 2));
     const pctStart = ((state.microStart - vs) / span) * 100;
     const pctEnd = ((state.microEnd - vs) / span) * 100;
     microCutCursorLeft.style.left = `calc(${pctStart}% - 1px)`;
@@ -8069,7 +8261,84 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     else groupArrows.classList.remove('visible');
   }
 
-  function renderTitle() {
+  // ===== TITULO: TECLADO EN PANTALLA =====
+  function titleFits(txt) {
+    const di = document.querySelector('.display-inner');
+    const c = titleFits.c || (titleFits.c = document.createElement('canvas').getContext('2d'));
+    c.font = '900 14.6px "Courier New", monospace';
+    const w = c.measureText(txt.toUpperCase()).width + txt.length * 0.1 * 14.6 + 12;
+    return w <= (di ? di.clientWidth : 522) - 20;
+  }
+  let titleAccent = false;
+  const TITLE_ACC = { A: 'Á', E: 'É', I: 'Í', O: 'Ó', U: 'Ú' };
+  function titleType(ch) {
+    if (!state.isEditingTitle) return;
+    let add = ch;
+    if (titleAccent) {
+      titleAccent = false;
+      add = TITLE_ACC[ch] || (ch === ' ' ? '´' : '´' + ch);
+    }
+    if (titleFits(state.title + add)) state.title += add;
+    render();
+  }
+  function titleBackspace() {
+    if (!state.isEditingTitle) return;
+    if (titleAccent) { titleAccent = false; render(); return; }
+    state.title = state.title.slice(0, -1); render();
+  }
+  const TITLE_KB_ROWS = [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '⌫'],
+    ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
+    ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'Ñ'],
+    ['Z', 'X', 'C', 'V', 'B', 'N', 'M', '´', '?', '!']
+  ];
+  (function buildTitleKb() {
+    const di = document.querySelector('.display-inner'); if (!di) return;
+    const st = document.createElement('style');
+    st.textContent =
+      '#titleKb { position:absolute; left:10px; right:10px; top:38px; bottom:8px; display:none; z-index:30; flex-direction:column; gap:4px; background:var(--crt-bg); font-family:"Courier New",monospace; font-weight:900; color:var(--crt-ink); }' +
+      '#titleKb .tk-row { display:flex; gap:4px; flex:1 1 0; min-height:0; }' +
+      '#titleKb .tk-key { flex:1 1 0; min-width:0; border:1px solid var(--crt-ink); background:rgba(0,0,0,0.1); display:flex; align-items:center; justify-content:center; font-size:14px; cursor:pointer; user-select:none; -webkit-user-select:none; touch-action:manipulation; }' +
+      '#titleKb .tk-key:active, #titleKb .tk-key.tk-on { background:var(--crt-ink); color:var(--crt-bg); }' +
+      '#titleKb .tk-space { flex:5 1 0; letter-spacing:.1em; }' +
+      '#titleKb .tk-cancel { flex:3 1 0; letter-spacing:.1em; }' +
+      '#titleKb .tk-ok { flex:3 1 0; letter-spacing:.1em; border-width:2px; }';
+    document.head.appendChild(st);
+    const kb = document.createElement('div'); kb.id = 'titleKb';
+    TITLE_KB_ROWS.forEach((r) => {
+      const row = document.createElement('div'); row.className = 'tk-row';
+      r.forEach((k) => {
+        const b = document.createElement('div'); b.className = 'tk-key'; b.textContent = k; b.dataset.k = k; row.appendChild(b);
+      });
+      kb.appendChild(row);
+    });
+    const last = document.createElement('div'); last.className = 'tk-row';
+    last.innerHTML = '<div class="tk-key tk-space" data-k="SPACE">ESPACIO</div><div class="tk-key tk-cancel" data-k="CANCEL">CANCELAR</div><div class="tk-key tk-ok" data-k="OK">CONFIRMAR</div>';
+    kb.appendChild(last);
+    kb.addEventListener('mousedown', (e) => { e.preventDefault(); });
+    kb.addEventListener('click', (e) => {
+      const b = e.target.closest('.tk-key'); if (!b || !state.isEditingTitle) return;
+      e.stopPropagation();
+      const k = b.dataset.k;
+      if (k === 'OK') { titleAccent = false; confirmTitle(); }
+      else if (k === 'CANCEL') { titleAccent = false; cancelTitle(); }
+      else if (k === '´') {
+        if (titleAccent) { titleAccent = false; titleType('´'); } else { titleAccent = true; render(); }
+      }
+      else if (k === '⌫') titleBackspace();
+      else if (k === 'SPACE') titleType(' ');
+      else titleType(k);
+    });
+    di.appendChild(kb);
+  })();
+  function titleKbSync() {
+    const kb = document.getElementById('titleKb'); if (!kb) return;
+    kb.style.display = (state.isEditingTitle && state.mode === 'normal') ? 'flex' : 'none';
+    if (!state.isEditingTitle) titleAccent = false;
+    const ak = kb.querySelector('.tk-key[data-k="´"]'); if (ak) ak.classList.toggle('tk-on', titleAccent);
+  }
+  function renderTitle() { renderTitle0(); titleKbSync(); }
+  function renderTitle0() {
     if (!titleEl || !titleVal) return;
     if (state.mode !== 'normal') { titleEl.classList.add('hidden'); titleEl.classList.remove('editing'); return; }
     titleEl.classList.remove('hidden');
@@ -8715,7 +8984,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
       if (e.key === 'Enter') { confirmTitle(); e.preventDefault(); return; }
       if (e.key === 'Escape') { cancelTitle(); e.preventDefault(); return; }
       if (e.key === 'Backspace') { state.title = state.title.slice(0, -1); render(); e.preventDefault(); return; }
-      if (e.key.length === 1 && state.title.length < TITLE_MAX_LEN) { state.title += e.key; render(); e.preventDefault(); return; }
+      if (e.key.length === 1 && titleFits(state.title + e.key)) { state.title += e.key; render(); e.preventDefault(); return; }
       return;
     }
     if (state.mode === 'pattern' && state.phase === 'editPanel'){
