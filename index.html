@@ -930,14 +930,14 @@ body.theme-verde { --cell-shade: #0f4527; }
             <div class="led-slot"></div>
             <div class="led-slot"></div>
             <div class="led-slot" style="grid-column:2; grid-row:1;"><div class="led-off" id="ledPlay"></div></div>
-            <div class="led-slot"><div class="led-off" id="ledConsolidar"></div></div>
+            <div class="led-slot"></div>
           </div>
           <div class="button-slot">
             <button class="btn-key btn-cream" id="btnStop" aria-label="Stop"><span class="label-sm">STOP</span><span class="key-sub">ESP</span></button>
             <button class="btn-key btn-cream" id="btnPlay" aria-label="Play"><span class="label-sm">PLAY</span><span class="key-sub">P</span></button>
             <button class="btn-key btn-cream" id="btnPlayStart" aria-label="Play Start"><span class="label-sm">PLAY<br>START</span><span class="key-sub">SHIFT+P</span></button>
             <button class="btn-key btn-blue" id="btnEfectos" aria-label="Efectos"><span class="label-sm">EFECTOS</span></button>
-            <button class="btn-key btn-red" id="btnConsolidar" aria-label="Consolidar"><span class="label-sm">CONSOLIDAR</span></button>
+            <button class="btn-key btn-red" id="btnExportar" aria-label="Exportar"><span class="label-sm">EXPORTAR</span></button>
           </div>
         </div>
          <div class="section-bottom">
@@ -946,7 +946,7 @@ body.theme-verde { --cell-shade: #0f4527; }
             <div class="led-slot"><div class="led-off" id="ledSecuencias"></div></div>
             <div class="led-slot"><div class="led-off" id="ledDrum"></div></div>
             <div class="led-slot"><div class="led-off" id="ledGrabar"></div></div>
-            <div class="led-slot"></div>
+            <div class="led-slot"><div class="led-off" id="ledConsolidar"></div></div>
             <div class="led-slot"></div>
           </div>
           <div class="button-slot">
@@ -954,7 +954,7 @@ body.theme-verde { --cell-shade: #0f4527; }
             <button class="btn-key btn-red" id="btnSecuencias" aria-label="Over Dub"><span class="label-sm">SECUENCIAS</span></button>
             <button class="btn-key btn-red" id="btnDrum" aria-label="Drum Machine"><span class="label-sm">DRUM<br>MACHINE</span></button>
             <button class="btn-key btn-red" id="btnGrabar" aria-label="Grabar"><span class="label-sm">GRABAR</span></button>
-            <button class="btn-key btn-red" id="btnExportar" aria-label="Exportar"><span class="label-sm">EXPORTAR</span></button>
+            <button class="btn-key btn-red" id="btnConsolidar" aria-label="Consolidar"><span class="label-sm">CONSOLIDAR</span></button>
           </div>
         </div>
       </div>
@@ -1893,9 +1893,10 @@ state.padAudio[destKey] = 'Slice ' + sliceIndex + ' ' + originalName;
       dst.set(src.subarray(startFrame, endFrame));
     }
     const fullFade = getFadeSamples(sr, 2);
-    applyLinearFade(out, fullFade, fullFade);
+        const mcFade = getFadeSamples(sr, 0.5);
+    applyLinearFade(out, mcFade, mcFade);
     const originalName = state.padAudio[originKey] || 'audio';
-state.padAudio[destKey] = 'Slice ' + originalName;
+    state.padAudio[destKey] = 'Microcorte ' + originalName;
     delete padFileBlobs[destKey];
     padBuffers[destKey] = out;
     padPlaybackRates[destKey] = getPadPlaybackRate(originKey);
@@ -1952,6 +1953,27 @@ state.padAudio[destKey] = 'Slice ' + originalName;
   function stopMicroCutPreviewOld() {
     if (microCutPreviewSource) { try { microCutPreviewSource.stop(); } catch (e) {} microCutPreviewSource = null; }
   }
+    function microCutPrevBuf(buf, fromMs, endMs) {
+    const sr = buf.sampleRate, total = buf.length;
+    const atStart = Math.abs(fromMs - state.microStart) < 0.5, atEnd = endMs === state.microEnd;
+    let a = Math.max(0, Math.min(total - 1, Math.floor((fromMs / 1000) * sr)));
+    let b = Math.max(a + 1, Math.min(total, Math.floor((endMs / 1000) * sr)));
+    if (atStart || atEnd) {
+      let sF = Math.max(0, Math.min(total - 1, Math.floor((state.microStart / 1000) * sr)));
+      let eF = Math.max(sF + 1, Math.min(total, Math.floor((state.microEnd / 1000) * sr)));
+      const snap = getFadeSamples(sr, 2);
+      const sZ = findNearestZeroCrossing(buf, sF, snap), eZ = findNearestZeroCrossing(buf, eF, snap);
+      if (eZ - sZ >= 10) { sF = sZ; eF = eZ; }
+      if (atStart) a = sF;
+      if (atEnd) b = eF;
+      if (b <= a) b = Math.min(total, a + 1);
+    }
+    const out = getAudioCtx().createBuffer(buf.numberOfChannels, b - a, sr);
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) out.getChannelData(ch).set(buf.getChannelData(ch).subarray(a, b));
+    const f = getFadeSamples(sr, 0.5);
+    applyLinearFade(out, atStart ? f : 0, atEnd ? f : 0);
+    return out;
+  }
   function playMicroCutPreview() {
     if (state.mode !== 'microCut' || state.phase !== 'timeline') return;
     if (!state.origin) return;
@@ -1963,17 +1985,17 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     const rate = getPadPlaybackRate(state.origin);
     const fromMs = Math.max(0, Math.min(buf.duration * 1000 - 1, mcPlayPos()));
     const endMs = fromMs < state.microEnd ? state.microEnd : buf.duration * 1000;
-    const startSec = fromMs / 1000, endSec = endMs / 1000;
+        const startSec = fromMs / 1000, endSec = endMs / 1000;
     const durSec = Math.max(0.01, Math.min(buf.duration - startSec, endSec - startSec));
     const src = ctx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = microCutPrevBuf(buf, fromMs, endMs);
     src.playbackRate.value = rate;
     const gain = ctx.createGain();
     gain.gain.value = dbToGain(state.padVolumes[state.origin] !== undefined ? state.padVolumes[state.origin] : 0);
     src.connect(gain); gain.connect(ctx.destination);
     microCutPreviewSource = src;
     src.onended = () => { if (microCutPreviewSource === src) microCutPreviewSource = null; };
-    try { src.start(0, startSec, durSec / rate); }
+    try { src.start(0); }
     catch (e) { microCutPreviewSource = null; return; }
     const t0 = ctx.currentTime;
     const tick = () => {
@@ -5211,7 +5233,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
   (function initDrumPlay(){
     const st = document.createElement('style');
     st.textContent =
-      '.pad.drum-play{ background:linear-gradient(165deg,#ffffff 0%,#eaf6ff 50%,#cfe9ff 100%); box-shadow:0 0 16px rgba(255,255,255,.95), 0 0 34px rgba(255,255,255,.7), inset 0 0 14px rgba(255,255,255,.9); }' +
+      '.pad.drum-play::after{ content:""; position:absolute; top:3px; right:3px; width:12px; height:12px; border-radius:50%; background:#ffb020; box-shadow:0 0 8px rgba(255,176,32,1), 0 0 18px rgba(255,176,32,.95), 0 0 32px rgba(255,150,20,.85), inset 0 0 5px rgba(255,240,210,1); filter:brightness(1.25); z-index:5; pointer-events:none; }' +
       '#drumPanel .dr-b.dr-ed{ outline:2px solid var(--crt-ink); outline-offset:2px; }';
     document.head.appendChild(st);
     const bp = document.getElementById('btnPlay');
@@ -6318,6 +6340,314 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     return cfg;
   };
 
+  // ===== CONFIRMAR EN LA MISMA PANTALLA DE DESTINO =====
+  const DEST1_MODES = ['move', 'swap', 'copy', 'consolidate', 'capture', 'effects', 'slice', 'microCut'];
+  function destPending(){
+    if (isLineMode() && state.phase === 'origin' && !!state.origin && !confirming && ['slice', 'sliceLive', 'microCut'].includes(state.mode)) return true;
+    return isLineMode() && state.phase === 'dest' && !!state.dest && !confirming &&
+      DEST1_MODES.includes(state.mode) && !(state.mode === 'slice' && state.useCount === 'all');
+  }
+  const setPhase_base = setPhase;
+  setPhase = function(phase){
+    if (phase === 'confirm' && ((state.phase === 'dest' && state.dest && DEST1_MODES.includes(state.mode)) || (state.phase === 'origin' && state.origin && ['slice', 'sliceLive', 'microCut'].includes(state.mode)))) { render(); return; }
+    return setPhase_base.apply(this, arguments);
+  };
+  const confirm_base = confirm;
+  confirm = function(){
+    if (destPending()) state.phase = 'confirm';
+    return confirm_base.apply(this, arguments);
+  };
+  const render_base = render;
+  render = function(){
+    render_base.apply(this, arguments);
+    if (destPending()) {
+      const cb = document.getElementById('confirmBox');
+      if (cb) { cb.classList.add('visible'); cb.classList.remove('stopped'); cb.classList.add('blinking'); }
+    }
+  };
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.repeat && destPending()) { confirm(); e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  document.addEventListener('click', e => {
+    if (e.target.closest && e.target.closest('#confirmBox') && destPending()) confirm();
+  });
+
+  // ===== DRUM MACHINE: CONSOLIDAR (TODOS: JUNTOS/SEPARADOS, COMPAS) =====
+  function drumCsFree(){
+    const a = [];
+    BANKS.forEach(b => PAD_KEYS.forEach(p => { if (isValidDestKey(b + p)) a.push(b + p); }));
+    return a;
+  }
+  function drumCsBarHas(bar){
+    const c = drum.cur, per = c.beats * 8, a = bar * per, b = a + per;
+    return Object.keys(c.tracks || {}).some(k => padBuffers[k] && c.tracks[k].some(f => f >= a && f < b));
+  }
+  drumConsOpen = function(){
+    const c = drum.cur;
+    if (!c || drum.busy) return;
+    if (!Object.keys(c.tracks || {}).some(k => padBuffers[k] && c.tracks[k].length)) { drumMsg('NO HAY NOTAS'); return; }
+    if (!drumCsFree().length) { drumMsg('NO HAY PADS LIBRES'); return; }
+    drum.cq = { cs: { st: 'main', page: 0 }, items: [], focus: 'sAll', chosen: null, copied: null, note: '', bar: 0 };
+    render();
+  };
+  function drumCqRefresh(q){
+    const c = drum.cur, per = c.beats * 8, a = q.bar * per, b = a + per;
+    const oldKey = typeof q.chosen === 'number' ? q.items[q.chosen] : null;
+    const fi = /^i\d+$/.test(q.focus) ? q.items[+q.focus.slice(1)] : null;
+    const items = [];
+    BANKS.forEach(bk => PAD_KEYS.forEach(p => {
+      const k = bk + p, t = c.tracks && c.tracks[k];
+      if (t && (k === oldKey || t.some(f => f >= a && f < b))) items.push(k);
+    }));
+    q.items = items.slice(0, 16);
+    if (oldKey) { const i = q.items.indexOf(oldKey); q.chosen = i > -1 ? i : null; }
+    if (/^i\d+$/.test(q.focus)) { const i = fi ? q.items.indexOf(fi) : -1; q.focus = i > -1 ? 'i' + i : (q.items.length ? 'i0' : 'T'); }
+  }
+  function drumCsDest(plan){
+    const c = drum.cur, free = drumCsFree();
+    drum.cq = null;
+    drum.csPlan = plan;
+    if (!free.some(k => k.charAt(0) === state.bank)) state.bank = free[0].charAt(0);
+    drum.pick = 'dest'; drum.sel = ''; drum.sels = [];
+    drum.csN = plan.sep ? (c.bars || 1) : 0;
+    render();
+  }
+  const drumCqRects_base = drumCqRects;
+  drumCqRects = function(){
+    const q = drum.cq;
+    if (!q || !q.cs) return drumCqRects_base();
+    const s = q.cs, r = {};
+    if (s.st === 'main') { r.sAll = [100, 70, 130, 28]; r.sBar = [266, 70, 130, 28]; }
+    else if (s.st === 'todos') { r.sJ = [100, 70, 130, 28]; r.sS = [266, 70, 130, 28]; r.vol = [8, 152, 100, 24]; }
+    else {
+      const n = drum.cur.bars || 1, pg = q.focus[0] === 'b' ? Math.floor(+q.focus.slice(1) / 16) : s.page;
+      for (let i = pg * 16; i < Math.min(n, pg * 16 + 16); i++) r['b' + i] = [122 + (i % 4) * 39, 10 + Math.floor((i % 16) / 4) * 39, 36, 36];
+      r.vol = [8, 152, 100, 24];
+    }
+    return r;
+  };
+  const drumNearest_base = drumNearest;
+  drumNearest = function(rects, cur, dir, ok){
+    const q = drum.cq;
+    if (!(q && q.cs && q.cs.st === 'bars' && cur[0] === 'b')) return drumNearest_base(rects, cur, dir, ok);
+    const n = drum.cur.bars || 1, i = +cur.slice(1), row = Math.floor((i % 16) / 4), col = i % 4;
+    let j = i;
+    if (dir === 'Left') { if (col > 0) j = i - 1; else return 'vol'; }
+    else if (dir === 'Right') { if (col < 3 && i + 1 < n) j = i + 1; }
+    else if (dir === 'Up') { if (i - 4 >= 0) j = i - 4; }
+    else if (dir === 'Down') {
+      if (i + 4 < n) j = i + 4;
+      else if (row === 3 && n - 1 >= (Math.floor(i / 16) + 1) * 16) j = n - 1;
+    }
+    return 'b' + j;
+  };
+  const drumCqHtml_base = drumCqHtml;
+  drumCqHtml = function(){
+    const q = drum.cq;
+    if (!q || !q.cs) { drumCqRefresh(q); return drumCqHtml_base(); }
+    const s = q.cs, c = drum.cur, inv = x => x ? ' dr-inv' : '';
+    let h = s.st === 'bars' ? '' : '<div class="dr-info" style="left:0; width:496px; top:22px; font-size:14px">CONSOLIDAR</div>';
+    const btn = (id, label, l, w, t) => '<div class="dr-pbtn' + inv(q.focus === id) + '" style="left:' + l + 'px; width:' + w + 'px; top:' + t + 'px; height:28px" data-dr="q' + id + '">' + label + '</div>';
+    if (s.st === 'main') {
+      h += btn('sAll', 'TODOS', 100, 130, 70) + btn('sBar', 'COMPÁS', 266, 130, 70);
+    } else if (s.st === 'todos') {
+      h += btn('sJ', 'JUNTOS', 100, 130, 70) + btn('sS', 'SEPARADOS', 266, 130, 70);
+      h += '<div class="dr-pbtn' + inv(q.focus === 'vol') + '" style="left:8px; width:100px; top:152px" data-dr="qvol">VOLVER</div>';
+    } else {
+      const n = c.bars || 1, pages = Math.ceil(n / 16);
+      if (q.focus[0] === 'b') s.page = Math.floor(+q.focus.slice(1) / 16);
+      const pg = s.page;
+      for (let i = pg * 16; i < Math.min(n, pg * 16 + 16); i++) {
+        const r = Math.floor((i % 16) / 4), cc = i % 4;
+        h += '<div class="dr-cell dr-fill' + (drumCsBarHas(i) ? ' dr-use' : '') + inv(q.focus === 'b' + i) + '" style="left:' + (122 + cc * 39) + 'px; top:' + (10 + r * 39) + 'px" data-dr="qb' + i + '">' + (i + 1) + '</div>';
+      }
+      h += '<div class="dr-info" style="top:8px">COMPÁS' + (q.focus[0] === 'b' ? ' ' + (+q.focus.slice(1) + 1) : '') + '</div>';
+      if (pages > 1) h += '<div class="dr-info" style="top:30px">PÁGINA ' + (pg + 1) + '/' + pages + '</div>';
+      h += '<div class="dr-pbtn' + inv(q.focus === 'vol') + '" style="left:8px; width:100px; top:152px" data-dr="qvol">VOLVER</div>';
+    }
+    if (q.note) h += '<div class="dr-info" style="left:0; width:496px; top:120px">' + q.note + '</div>';
+    return h;
+  };
+  const drumCqAct_base = drumCqAct;
+  drumCqAct = function(id){
+    const q = drum.cq;
+    if (!q || !q.cs) return drumCqAct_base(id);
+    const s = q.cs, c = drum.cur;
+    q.note = '';
+    if (id === 'sAll') { s.st = 'todos'; q.focus = 'sJ'; }
+    else if (id === 'sBar') { s.st = 'bars'; s.page = 0; q.focus = 'b' + Math.min((c.bars || 1) - 1, c.bar || 0); }
+    else if (id === 'vol') { q.focus = s.st === 'todos' ? 'sAll' : 'sBar'; s.st = 'main'; }
+    else if (id === 'sJ') { drumCsDest({ kind: 'all', sep: false }); return; }
+    else if (id === 'sS') {
+      const n = c.bars || 1;
+      if (drumCsFree().length < n) q.note = 'NECESITAS ' + n + ' PADS LIBRES';
+      else { drumCsDest({ kind: 'all', sep: true }); return; }
+    }
+    else if (id[0] === 'b') { drumCsDest({ kind: 'bar', bar: +id.slice(1), sep: false }); return; }
+    render();
+  };
+  const drumPickHtml_base = drumPickHtml;
+  drumPickHtml = function(){
+    if (!(drum.pick === 'dest' && drum.csN)) return drumPickHtml_base();
+    const inv = x => x ? ' dr-inv' : '';
+    let h = '';
+    BANKS.forEach((b, i) => {
+      h += '<div class="dr-bank' + inv(state.bank === b) + '" style="left:' + (8 + (i % 4) * 24) + 'px; top:' + (i < 4 ? 8 : 32) + 'px" data-dr="b' + b + '">' + b + '</div>';
+    });
+    for (let i = 0; i < 16; i++) {
+      const r = Math.floor(i / 4), cc = i % 4, key = state.bank + PAD_KEYS[i], si = drum.sels.indexOf(key);
+      h += '<div class="dr-cell' + ((si > -1 || isValidDestKey(key)) ? ' dr-fill' : '') + inv(si > -1) + '" style="left:' + (122 + cc * 39) + 'px; top:' + (10 + r * 39) + 'px" data-dr="c' + i + '">' + (si > -1 ? 'C' + (si + 1) : PAD_KEYS[i]) + '</div>';
+    }
+    const ok = drum.sels.length === drum.csN;
+    h += '<div class="dr-info">' + (ok ? 'PADS ' + drum.sels.length + '/' + drum.csN : 'PAD PARA COMPÁS ' + (drum.sels.length + 1) + ' (' + drum.sels.length + '/' + drum.csN + ')') + '</div>';
+    h += '<div class="dr-pbtn' + (ok ? '' : ' dr-dis') + '" style="top:96px" data-dr="yok">CONFIRMAR</div>';
+    h += '<div class="dr-pbtn" style="top:126px" data-dr="yno">CANCELAR</div>';
+    return h;
+  };
+  const drumPad_base = drumPad;
+  drumPad = function(key){
+    if (drum.pick === 'dest' && drum.csN && state.phase === 'edit' && drum.cur && !drum.cq) {
+      const i = drum.sels.indexOf(key);
+      if (i > -1) drum.sels.splice(i, 1);
+      else { if (!isValidDestKey(key) || drum.sels.length >= drum.csN) return; drum.sels.push(key); }
+      drum.sel = drum.sels.length ? drum.sels[drum.sels.length - 1] : '';
+      render(); return;
+    }
+    return drumPad_base(key);
+  };
+  const drumPickClose_base = drumPickClose;
+  drumPickClose = function(ok){
+    if (drum.pick === 'dest' && drum.csN) {
+      if (ok) {
+        if (drum.sels.length !== drum.csN) return;
+        const ds = drum.sels.slice();
+        drum.csN = 0; drum.sels = [];
+        drumConsGo(ds); return;
+      }
+      drum.csN = 0; drum.sels = []; drum.csPlan = null;
+    } else if (!ok) drum.csPlan = null;
+    return drumPickClose_base(ok);
+  };
+  const drumPadLights_base = drumPadLights;
+  drumPadLights = function(){
+    drumPadLights_base();
+    if (!(drum.pick === 'dest' && drum.csN)) return;
+    PAD_KEYS.forEach(padId => {
+      const el = padElementsByKey[padId]; if (!el) return;
+      const led = el.querySelector('.pad-led'); if (!led) return;
+      if (drum.sels.includes(state.bank + padId)) {
+        led.classList.add('visible'); led.style.display = 'block'; led.classList.add('captured'); led.classList.remove('blinking');
+      }
+    });
+  };
+  drumConsGo = function(dest){
+    const c = drum.cur, ctx = getAudioCtx(), Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const dests = Array.isArray(dest) ? dest : [dest], plan = drum.csPlan || { kind: 'all', sep: false };
+    if (!c || !dests.length || !dests.every(d => d && isValidDestKey(d)) || !ctx || !Off) return;
+    const per = c.beats * 8, tot = drumTotal();
+    let jobs;
+    if (plan.kind === 'bar') jobs = [{ a: plan.bar * per, b: (plan.bar + 1) * per, dest: dests[0], tag: ' C' + (plan.bar + 1) }];
+    else if (plan.sep) jobs = dests.map((d, i) => ({ a: i * per, b: (i + 1) * per, dest: d, tag: ' C' + (i + 1) }));
+    else jobs = [{ a: 0, b: tot, dest: dests[0], tag: '' }];
+    drum.csPlan = null; drum.csN = 0; drum.sels = [];
+    drum.pick = false; drum.sel = ''; drum.busy = true;
+    const name = c.name, sr = ctx.sampleRate, dur = drumStepDur();
+    function build(a, b){
+      const off = new Off(2, Math.max(1, Math.round((b - a) * dur * sr)), sr);
+      const voices = {};
+      function cutVoice(k, t){
+        const v = voices[k];
+        if (!v || v.end <= t) return;
+        try { v.gain.gain.cancelScheduledValues(t); v.gain.gain.setTargetAtTime(0, t, 0.008); v.source.stop(t + 0.02); } catch (e) {}
+        v.end = t;
+      }
+      const items = [];
+      Object.keys(c.tracks || {}).forEach(k => {
+        if (!padBuffers[k]) return;
+        c.tracks[k].forEach(f => { if (f >= a && f < b) items.push({ k: k, f: f, t: Math.max(0, (f - a) * dur + drumSwingOff(f)) }); });
+      });
+      items.sort((x, y) => x.t - y.t);
+      items.forEach(it => {
+        const k = it.k, t = it.t, buf = padBuffers[k], loop = !!state.loopStates[k];
+        const sv = (c.sv && c.sv[k + '|' + it.f]) || [10, 10, 0];
+        const rate = getPadPlaybackRate(k) * Math.pow(2, (sv[2] || 0) / 12);
+        for (let i = 0; i < state.groups.length; i++) {
+          const g = state.groups[i];
+          if (g.pads.includes(k)) { g.pads.forEach(o => { if (o !== k) cutVoice(o, t); }); break; }
+        }
+        cutVoice(k, t);
+        const source = off.createBufferSource();
+        source.buffer = buf; source.playbackRate.value = rate; source.loop = loop;
+        const gain = off.createGain();
+        gain.gain.value = dbToGain(state.padVolumes[k] !== undefined ? state.padVolumes[k] : 0);
+        let end = loop ? Infinity : t + buf.duration / rate;
+        if (sv[0] < 9.95 || sv[1] < 9.95) {
+          const vg = off.createGain(), g = Math.pow(sv[0] / 10, 2);
+          source.connect(vg); vg.connect(gain);
+          vg.gain.setValueAtTime(g, t);
+          if (sv[1] < 9.95) {
+            const cut = Math.max(0.012, buf.duration / rate * sv[1] / 10), fade = Math.min(0.012, cut / 2);
+            vg.gain.setValueAtTime(g, t + cut - fade);
+            vg.gain.linearRampToValueAtTime(0, t + cut);
+            source.start(t); source.stop(t + cut + 0.005);
+            end = Math.min(end, t + cut);
+          }
+        } else source.connect(gain);
+        const pv = state.padPans[k] || 0;
+        if (pv !== 0 && off.createStereoPanner) {
+          const pn = off.createStereoPanner(); pn.pan.value = pv / 100;
+          gain.connect(pn); pn.connect(off.destination);
+        } else gain.connect(off.destination);
+        try { source.start(t); } catch (e) {}
+        scheduleAutoGain(gain, k, t, loop); panAutoWire(off, gain, k, t, loop, off.destination);
+        voices[k] = { source: source, gain: gain, end: end };
+      });
+      return off;
+    }
+    drumMsg('CONSOLIDANDO...');
+    const done = [];
+    jobs.reduce((pr, j) => pr.then(() => build(j.a, j.b).startRendering().then(r => {
+      const d = j.dest;
+      padBuffers[d] = r;
+      state.padAudio[d] = 'Render ' + name + j.tag;
+      delete padFileBlobs[d]; delete padPlaybackRates[d];
+      state.padPans[d] = 0; state.padVolumes[d] = 0;
+      stopVoice(d); done.push(d);
+    })), Promise.resolve()).then(() => {
+      drum.busy = false;
+      drumMsg('CONSOLIDADO EN ' + done.join(', '));
+    }).catch(() => { drum.busy = false; drumMsg('ERROR AL CONSOLIDAR'); });
+  };
+
+  // ===== DRUM MACHINE: POTENCIOMETROS POR PAD =====
+  function drumPadKnobs(c, pad){
+    if (c.pk && c.pk[pad]) return c.pk[pad].slice();
+    const arr = (c.tracks && c.tracks[pad]) || [], out = [10, 10, 0];
+    [0, 1, 2].forEach(i => {
+      const vs = arr.map(f => { const v = c.sv && c.sv[pad + '|' + f]; return v ? (v[i] || 0) : (i === 2 ? 0 : 10); });
+      if (vs.length && vs.every(x => x === vs[0])) out[i] = vs[0];
+    });
+    return out;
+  }
+  const drumPickClose_b3 = drumPickClose;
+  drumPickClose = function(ok){
+    const c = drum.cur;
+    if (!(ok && c && drum.pick === true && drum.sel && drum.sel !== c.pad)) return drumPickClose_b3(ok);
+    if (drum.selStep != null) drumStepPick(drum.selStep);
+    const old = c.pad;
+    if (old) (c.pk || (c.pk = {}))[old] = [c.vel, c.len, c.pit || 0];
+    drumPickClose_b3(ok);
+    if (old && c.pad && c.pad !== old) {
+      const v = drumPadKnobs(c, c.pad);
+      c.vel = v[0]; c.len = v[1]; c.pit = v[2];
+      drum.edit = false; drum.touch = 0; drum.selStep = null;
+      drum.defV = c.vel; drum.defL = c.len; drum.defP = c.pit;
+      const K = DRUM_KN[drum.btn];
+      drum.lastV = K ? c[K.k] : null; drum.prev = K ? c[K.k] : drum.prev;
+      render();
+    }
+  };
+
   // ===== EFECTOS =====
   const FX_LIST = [{ id: 'filter', label: 'FILTRO' }, { id: 'eq', label: 'EQ' }, { id: 'reverb', label: 'REVERB' }, { id: 'delay', label: 'DELAY' }];
   let fxSel = 0, fxRep = 0, fxPrev = null;
@@ -6497,6 +6827,436 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     c.beginPath(); c.arc(cx, Y(-3), 6, 0, Math.PI * 2); c.fillStyle = bgS; c.fill();
     c.beginPath(); c.arc(cx, Y(-3), 4.5, 0, Math.PI * 2); c.fillStyle = inkS; c.fill();
   }
+    // ===== EFECTOS: AISLADOR (LINEAL / AUTOMATIZAR) =====
+  FX_LIST.push({ id: 'isolator', label: 'AISLADOR' });
+  const FX_IS_NAMES = ['BAJOS', 'MEDIOS', 'ALTOS'], IS_F1 = 250, IS_F2 = 2500, IS_MIN = -60, IS_MAX = 12;
+  const fxIso = { on: false, g: [0, 0, 0], sel: 0, edit: false, prev: 0, focus: 'knobs', rep: 0 };
+  const fxIa = { on: false, band: 0, c: [[{ t: 0.5, v: 0 }], [{ t: 0.5, v: 0 }], [{ t: 0.5, v: 0 }]], sel: 0, move: true, focus: 'pts', rep: 0, t0: 0, timer: null };
+  let fxIsoChoice = 0;
+  function isoG(db) { return db <= IS_MIN ? 0 : Math.pow(10, db / 20); }
+  function isoTxt(v) { return v <= IS_MIN ? '-INF' : (v > 0 ? '+' : '') + (Math.round(v * 10) / 10); }
+  function isoYof(v, g) { const yZ = g.yT + 0.3 * (g.yB - g.yT); return v >= 0 ? g.yT + (IS_MAX - v) / IS_MAX * (yZ - g.yT) : yZ + (-v) / -IS_MIN * (g.yB - yZ); }
+  function isoVof(y, g) { const yZ = g.yT + 0.3 * (g.yB - g.yT); return y <= yZ ? IS_MAX - (y - g.yT) / (yZ - g.yT) * IS_MAX : -(y - yZ) / (g.yB - yZ) * -IS_MIN; }
+  (function initIsoDom() {
+    const st = document.createElement('style');
+    st.textContent = '#fxIsoCv, #fxIaCv { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }' +
+      '#fxIaView .fx-types { position: absolute; top: 8px; left: 10px; display: flex; gap: 4px; align-items: center; z-index: 3; }' +
+      '#fxIaView .fx-chip { min-width: 45px; font-size: 11px; letter-spacing: 0; padding: 0 3px; }' +
+      '#fxIaView .fx-btn { min-width: 22px; }' +
+      '#fxIaBar { position: absolute; left: 14px; right: 14px; top: 50%; margin-top: 17px; height: 0; }' +
+      '#fxIaBar .wave-cv { top: -55px; height: 110px; }' +
+      '#fxMenuRow { gap: 10px; } #fxMenuRow .del-choice { font-size: 15px; padding: 10px 11px; }';
+    document.head.appendChild(st);
+    const ap = document.getElementById('fxPanel');
+    if (!ap) return;
+    ap.insertAdjacentHTML('beforeend',
+      '<div id="fxIsoChView" style="position:absolute; inset:0; display:none; flex-direction:column; align-items:center; justify-content:center; gap:22px;"><div id="fxIsoChRow" style="display:flex; gap:20px;"></div></div>' +
+      '<div id="fxIsoView" style="position:absolute; inset:0; display:none;"><canvas id="fxIsoCv"></canvas></div>' +
+      '<div id="fxIaView" style="position:absolute; inset:0; display:none;"><div class="fx-types"><span class="fx-chip" data-iab="0">BAJOS</span><span class="fx-chip" data-iab="1">MEDIOS</span><span class="fx-chip" data-iab="2">ALTOS</span><span class="fx-btn show" id="fxIaPlus">+</span><span class="fx-btn show" id="fxIaBs">⌫</span></div><div id="fxIaBar"></div><canvas id="fxIaCv"></canvas><div class="fx-freq" id="fxIaVal"></div></div>');
+  })();
+  function isoChain(ctx) {
+    const lp = f => { const n = ctx.createBiquadFilter(); n.type = 'lowpass'; n.frequency.value = f; n.Q.value = -3.0103; return n; };
+    const hp = f => { const n = ctx.createBiquadFilter(); n.type = 'highpass'; n.frequency.value = f; n.Q.value = -3.0103; return n; };
+    const inp = ctx.createGain(), out = ctx.createGain(), gl = ctx.createGain(), gm = ctx.createGain(), gh = ctx.createGain();
+    const l1 = lp(IS_F1), l2 = lp(IS_F1), ap = ctx.createBiquadFilter();
+    ap.type = 'allpass'; ap.frequency.value = IS_F2; ap.Q.value = 0.7071;
+    inp.connect(l1); l1.connect(l2); l2.connect(ap); ap.connect(gl); gl.connect(out);
+    const h1 = hp(IS_F1), h2 = hp(IS_F1);
+    inp.connect(h1); h1.connect(h2);
+    const m1 = lp(IS_F2), m2 = lp(IS_F2); h2.connect(m1); m1.connect(m2); m2.connect(gm); gm.connect(out);
+    const k1 = hp(IS_F2), k2 = hp(IS_F2); h2.connect(k1); k1.connect(k2); k2.connect(gh); gh.connect(out);
+    return { first: inp, last: out, gains: [gl, gm, gh] };
+  }
+  function isoSched(par, pts, base, sc, now) {
+    const at = t => {
+      if (t <= pts[0].t) return pts[0].v;
+      for (let i = 1; i < pts.length; i++) if (t < pts[i].t) { const p = pts[i - 1], q = pts[i]; return p.v + (q.v - p.v) * (t - p.t) / (q.t - p.t); }
+      return pts[pts.length - 1].v;
+    };
+    par.cancelScheduledValues(now);
+    const tn = Math.max(0, (now - base) / sc);
+    par.setValueAtTime(isoG(at(tn)), now);
+    const kn = [{ t: 0, v: pts[0].v }].concat(pts, [{ t: 1, v: pts[pts.length - 1].v }]);
+    let last = now;
+    for (let i = 1; i < kn.length; i++) {
+      const a = kn[i - 1], b = kn[i];
+      if (b.t <= tn) continue;
+      for (let s = 1; s <= 12; s++) {
+        const tt = a.t + (b.t - a.t) * s / 12, tm = base + tt * sc;
+        if (tm > now) { const t2 = Math.max(last + 0.0001, tm); par.linearRampToValueAtTime(isoG(a.v + (b.v - a.v) * s / 12), t2); last = t2; }
+      }
+    }
+  }
+  function isoStart() { fxIso.on = true; fxIa.on = false; fxIso.g = [0, 0, 0]; fxIso.sel = 0; fxIso.edit = false; fxIso.focus = 'knobs'; setPhase('fxIso'); }
+  function iaStart() {
+    fxIa.on = true; fxIso.on = false; fxIa.band = 0;
+    fxIa.c = [[{ t: 0.5, v: 0 }], [{ t: 0.5, v: 0 }], [{ t: 0.5, v: 0 }]];
+    fxIa.sel = 0; fxIa.move = true; fxIa.focus = 'pts';
+    setPhase('fxIa');
+  }
+  function isoPlayBase(auto) {
+    const key = state.origin, buf = padBuffers[key], ctx = getAudioCtx();
+    if (!ctx || !buf) return null;
+    fxStopPreview();
+    const src = ctx.createBufferSource();
+    src.buffer = buf; src.playbackRate.value = getPadPlaybackRate(key); src.loop = false;
+    const ch = isoChain(ctx), g = ctx.createGain();
+    g.gain.value = dbToGain(state.padVolumes[key] !== undefined ? state.padVolumes[key] : 0);
+    src.connect(ch.first); ch.last.connect(g); g.connect(ctx.destination);
+    routeToMaster(ctx, g);
+    const me = { src: src, iso: ch.gains };
+    fxPrev = me;
+    src.onended = () => { if (fxPrev === me) fxPrev = null; };
+    if (!auto) ch.gains.forEach((n, i) => { n.gain.value = isoG(fxIso.g[i]); });
+    src.start(0);
+    return ctx;
+  }
+  function fxIsoPlay() { isoPlayBase(false); }
+  function fxIsoLive() {
+    if (!fxPrev || !fxPrev.iso || !fxIso.on) return;
+    const now = getAudioCtx().currentTime;
+    fxPrev.iso.forEach((n, i) => n.gain.setTargetAtTime(isoG(fxIso.g[i]), now, 0.02));
+  }
+  function fxIaPlay() {
+    const ctx = isoPlayBase(true);
+    if (!ctx) return;
+    fxIa.t0 = ctx.currentTime; fxIaLive();
+    if (fxIa.timer) clearInterval(fxIa.timer);
+    fxIa.timer = setInterval(() => {
+      if (!(state.mode === 'effects' && state.phase === 'fxIa' && fxPrev && fxPrev.iso)) { clearInterval(fxIa.timer); fxIa.timer = null; }
+      fxIaDraw();
+    }, 40);
+  }
+  function fxIaLive() {
+    if (!fxPrev || !fxPrev.iso || !fxIa.on) return;
+    const key = state.origin, buf = padBuffers[key], ctx = getAudioCtx();
+    if (!buf || !ctx) return;
+    const sc = buf.duration / getPadPlaybackRate(key), now = ctx.currentTime;
+    fxPrev.iso.forEach((n, i) => isoSched(n.gain, fxIa.c[i], fxIa.t0, sc, now));
+  }
+  function isoConfirmGo(auto) {
+    if (confirming) return;
+    const origin = state.origin, dest = state.dest, buf = padBuffers[origin];
+    const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!isValidDestKey(dest) || !buf || !Off) { cancel(); return; }
+    confirming = true;
+    const cb = document.getElementById('confirmBox');
+    if (cb) { cb.classList.remove('blinking'); cb.classList.add('stopped'); }
+    const t0 = Date.now();
+    const off = new Off(buf.numberOfChannels, buf.length, buf.sampleRate);
+    const src = off.createBufferSource(); src.buffer = buf;
+    const ch = isoChain(off);
+    if (auto) ch.gains.forEach((n, i) => isoSched(n.gain, fxIa.c[i], 0, buf.duration, 0));
+    else ch.gains.forEach((n, i) => { n.gain.value = isoG(fxIso.g[i]); });
+    src.connect(ch.first); ch.last.connect(off.destination); src.start(0);
+    off.startRendering().then(out => {
+      fxAssign(origin, dest, out);
+      state.padAudio[dest] = 'Aislador ' + (state.padAudio[origin] || 'audio');
+      setTimeout(() => { confirming = false; cancel(); }, Math.max(0, 500 - (Date.now() - t0)));
+    }).catch(() => { confirming = false; cancel(); });
+  }
+  function fxIaAdd() {
+    const d = fxIa, pts = d.c[d.band]; if (pts.length >= 32) return;
+    const i = d.sel, t0 = pts[i].t, t1 = (i < pts.length - 1) ? pts[i + 1].t : 1;
+    if (t1 - t0 < 0.004) return;
+    const t = Math.round(((t0 + t1) / 2) * 10000) / 10000;
+    const q = i < pts.length - 1 ? pts[i + 1] : pts[i];
+    const v = Math.round(((pts[i].v + q.v) / 2) * 10) / 10;
+    pts.splice(i + 1, 0, { t: t, v: v });
+    d.sel = i + 1; d.move = true; d.focus = 'pts';
+    render();
+  }
+  function fxIaDel() {
+    const d = fxIa, pts = d.c[d.band]; if (pts.length <= 1 || d.focus !== 'pts') return;
+    pts.splice(d.sel, 1);
+    d.sel = Math.max(0, d.sel - 1); d.move = false;
+    render();
+  }
+  function isoCols(ap) {
+    const cs = getComputedStyle(ap);
+    const ink = autoColor(cs.color), bg = autoColor(cs.getPropertyValue('--crt-bg'));
+    const mid = ink.map((v, i) => Math.round((v + bg[i]) / 2));
+    return { inkS: 'rgb(' + ink.join(',') + ')', bgS: 'rgb(' + bg.join(',') + ')', midS: 'rgb(' + mid.join(',') + ')' };
+  }
+  function fxIsoDraw() {
+    const ap = document.getElementById('fxPanel'), cv = document.getElementById('fxIsoCv');
+    if (!ap || !cv || state.mode !== 'effects' || state.phase !== 'fxIso') return;
+    const W = ap.clientWidth, H = ap.clientHeight;
+    if (!W || !H) return;
+    if (cv.width !== W * 2 || cv.height !== H * 2) { cv.width = W * 2; cv.height = H * 2; }
+    const c = cv.getContext('2d');
+    c.setTransform(2, 0, 0, 2, 0, 0); c.clearRect(0, 0, W, H);
+    const { inkS, bgS } = isoCols(ap);
+    const cy = H - 103, R = 36, D = Math.PI / 180, LY = H - 45;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    for (let i = 0; i < 3; i++) {
+      const cx = W * (i + 0.5) / 3, g = fxIso.g[i], ang = g >= 0 ? g / IS_MAX * 135 : g / -IS_MIN * 135;
+      const isSel = fxIso.focus === 'knobs' && fxIso.sel === i, isEd = isSel && fxIso.edit;
+      for (let k = 0; k <= 10; k++) {
+        const da = -135 + k * 27, a = da * D;
+        const lit = k === 5 || (g > 0 && da > 0 && da <= ang + 0.01) || (g < 0 && da < 0 && da >= ang - 0.01);
+        const x = cx + R * Math.sin(a), y = cy - R * Math.cos(a);
+        c.beginPath(); c.arc(x, y, 2.6, 0, Math.PI * 2);
+        c.fillStyle = lit ? inkS : bgS; c.fill();
+        c.lineWidth = 1.5; c.strokeStyle = inkS; c.stroke();
+      }
+      c.fillStyle = inkS; c.font = '900 7.5px "Courier New", monospace';
+      [[0, '-INF'], [2, '-36'], [4, '-12'], [5, '0'], [10, '+12']].forEach(l => {
+        const a = (-135 + l[0] * 27) * D;
+        c.fillText(l[1], cx + 47 * Math.sin(a), cy - 47 * Math.cos(a));
+      });
+      c.beginPath(); c.arc(cx, cy, 22, 0, Math.PI * 2); c.fillStyle = inkS; c.fill();
+      if (isEd) { c.beginPath(); c.arc(cx, cy, 26, 0, Math.PI * 2); c.lineWidth = 2; c.strokeStyle = inkS; c.stroke(); }
+      const a = ang * D;
+      c.beginPath(); c.moveTo(cx + 12 * Math.sin(a), cy - 12 * Math.cos(a)); c.lineTo(cx + 19 * Math.sin(a), cy - 19 * Math.cos(a));
+      c.lineCap = 'round'; c.lineWidth = 4; c.strokeStyle = bgS; c.stroke(); c.lineCap = 'butt';
+      c.fillStyle = bgS; c.font = '900 9px "Courier New", monospace';
+      c.fillText(g <= IS_MIN ? '-INF' : (g === 0 ? '0' : isoTxt(g)), cx, cy);
+      c.font = '900 13px "Courier New", monospace';
+      const w = c.measureText(FX_IS_NAMES[i]).width;
+      if (isSel) { c.fillStyle = inkS; c.fillRect(cx - w / 2 - 6, LY - 10, w + 12, 20); c.fillStyle = bgS; }
+      else c.fillStyle = inkS;
+      c.fillText(FX_IS_NAMES[i], cx, LY);
+    }
+  }
+  function fxIaGeo(W, H) { return { xL: 14, xR: W - 14, yT: 44, yB: H - 26 }; }
+  function fxIaDraw() {
+    const ap = document.getElementById('fxPanel'), cv = document.getElementById('fxIaCv');
+    if (!ap || !cv || state.mode !== 'effects' || state.phase !== 'fxIa') return;
+    const W = ap.clientWidth, H = ap.clientHeight;
+    if (!W || !H) return;
+    if (cv.width !== W * 2 || cv.height !== H * 2) { cv.width = W * 2; cv.height = H * 2; }
+    const c = cv.getContext('2d');
+    c.setTransform(2, 0, 0, 2, 0, 0); c.clearRect(0, 0, W, H);
+    const { inkS, bgS, midS } = isoCols(ap), g = fxIaGeo(W, H);
+    const X = t => g.xL + t * (g.xR - g.xL), Y = v => isoYof(v, g);
+    c.strokeStyle = inkS; c.globalAlpha = 0.4; c.lineWidth = 1; c.setLineDash([3, 4]);
+    c.beginPath(); c.moveTo(g.xL, Y(0) + 0.5); c.lineTo(g.xR, Y(0) + 0.5); c.stroke();
+    c.setLineDash([]); c.globalAlpha = 1;
+    c.fillStyle = inkS; c.font = '900 8px "Courier New", monospace'; c.textAlign = 'left'; c.textBaseline = 'bottom';
+    c.fillText('+12', g.xL + 2, g.yT + 9); c.fillText('0', g.xL + 2, Y(0) - 1); c.fillText('-INF', g.xL + 2, g.yB - 1);
+    const draw = (i, thick) => {
+      const pts = fxIa.c[i];
+      c.beginPath(); c.moveTo(g.xL, Y(pts[0].v));
+      pts.forEach(p => c.lineTo(X(p.t), Y(p.v)));
+      c.lineTo(g.xR, Y(pts[pts.length - 1].v));
+      c.strokeStyle = inkS; c.lineJoin = 'round';
+      if (thick) { c.lineWidth = 2; c.globalAlpha = 1; c.setLineDash([]); } else { c.lineWidth = 1.2; c.globalAlpha = 0.5; c.setLineDash([4, 3]); }
+      c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
+    };
+    for (let i = 0; i < 3; i++) if (i !== fxIa.band) draw(i, false);
+    draw(fxIa.band, true);
+    const key = state.origin, buf = padBuffers[key];
+    if (buf && fxPrev && fxPrev.iso) {
+      const ctx = getAudioCtx();
+      let f = (ctx.currentTime - fxIa.t0) * getPadPlaybackRate(key) / buf.duration; f = Math.min(1, Math.max(0, f));
+      c.strokeStyle = inkS; c.lineWidth = 1; c.globalAlpha = 0.7;
+      c.beginPath(); c.moveTo(X(f) + 0.5, g.yT - 8); c.lineTo(X(f) + 0.5, g.yB); c.stroke(); c.globalAlpha = 1;
+    }
+    fxIa.c[fxIa.band].forEach((p, i) => {
+      const x = X(p.t), y = Y(p.v), sel = (i === fxIa.sel && fxIa.focus === 'pts');
+      c.beginPath(); c.arc(x, y, sel ? 8 : 6, 0, Math.PI * 2); c.fillStyle = bgS; c.fill();
+      c.beginPath(); c.arc(x, y, sel ? 6 : 4.5, 0, Math.PI * 2);
+      c.fillStyle = (sel && fxIa.move) ? inkS : midS; c.fill();
+      c.lineWidth = sel ? 2 : 1.5; c.strokeStyle = inkS; c.stroke();
+    });
+  }
+  const renderFxPanel_b4 = renderFxPanel;
+  renderFxPanel = function () {
+    const eff = state.mode === 'effects', ph = state.phase;
+    const ch = eff && ph === 'fxIsoCh', li = eff && ph === 'fxIso', au = eff && ph === 'fxIa';
+    const sh = (id, on, disp) => { const e = document.getElementById(id); if (e) e.style.display = on ? (disp || 'block') : 'none'; };
+    sh('fxIsoChView', ch, 'flex'); sh('fxIsoView', li); sh('fxIaView', au);
+    if (!(ch || li || au)) { renderFxPanel_b4(); return; }
+    const ap = document.getElementById('fxPanel');
+    if (!ap) return;
+    ap.style.display = 'block';
+    ['fxMenuView', 'fxFilterView', 'fxEqView', 'fxRvView', 'fxDlView'].forEach(id => sh(id, false));
+    const cb = document.getElementById('confirmBox');
+    if (cb) {
+      cb.classList.toggle('fx-top', au); cb.classList.toggle('au-on', li || au);
+      cb.classList.toggle('au-focus', (li && fxIso.focus === 'confirm') || (au && fxIa.focus === 'confirm'));
+    }
+    if (ch) {
+      document.getElementById('fxIsoChRow').innerHTML =
+        '<div class="del-choice' + (fxIsoChoice === 0 ? ' sel' : '') + '" data-isoc="0">LINEAL</div>' +
+        '<div class="del-choice' + (fxIsoChoice === 1 ? ' sel' : '') + '" data-isoc="1">AUTOMATIZAR</div>';
+    } else if (li) { fxIsoDraw(); fxIsoLive(); }
+    else {
+      ensureWave(document.getElementById('fxIaBar'), 'fxIaWave', padBuffers[state.origin]);
+      document.querySelectorAll('#fxIaView [data-iab]').forEach(e => { e.className = 'fx-chip' + (+e.dataset.iab === fxIa.band ? ' on foc' : ''); });
+      const p = fxIa.c[fxIa.band][fxIa.sel];
+      document.getElementById('fxIaVal').textContent = FX_IS_NAMES[fxIa.band] + ' ' + isoTxt(p.v) + ' dB';
+      fxIaLive(); fxIaDraw();
+    }
+  };
+  const fxPick_b4 = fxPick;
+  fxPick = function () {
+    fxIso.on = false; fxIa.on = false;
+    if (FX_LIST[fxSel].id === 'isolator') { if (!padBuffers[state.origin]) return; fxIsoChoice = 0; setPhase('fxIsoCh'); return; }
+    return fxPick_b4();
+  };
+  const fxConfirm_b4 = fxConfirm;
+  fxConfirm = function () {
+    if (fxIso.on) { isoConfirmGo(false); return; }
+    if (fxIa.on) { isoConfirmGo(true); return; }
+    return fxConfirm_b4();
+  };
+  const handlePadTrigger_b4 = handlePadTrigger;
+  handlePadTrigger = function (key) {
+    if (!state.help && state.mode === 'effects') {
+      if (state.phase === 'fxIsoCh') return;
+      if (state.phase === 'fxIso') { if (key === state.origin) fxIsoPlay(); return; }
+      if (state.phase === 'fxIa') { if (key === state.origin) fxIaPlay(); return; }
+    }
+    return handlePadTrigger_b4.apply(this, arguments);
+  };
+  window.addEventListener('keydown', (e) => {
+    if (state.mode !== 'effects' || (state.phase !== 'fxIsoCh' && state.phase !== 'fxIso' && state.phase !== 'fxIa')) return;
+    if (state.help || state.peek) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key;
+    const eat = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+    if (k === ' ') { fxStopPreview(); return; }
+    if (state.phase === 'fxIsoCh') {
+      if (k.indexOf('Arrow') === 0) { fxIsoChoice = fxIsoChoice ? 0 : 1; render(); eat(); }
+      else if (k === 'Enter') { if (fxIsoChoice) iaStart(); else isoStart(); eat(); }
+      else if (k === 'Backspace') eat();
+      return;
+    }
+    if (state.phase === 'fxIso') {
+      const d = fxIso;
+      d.rep = e.repeat ? d.rep + 1 : 0;
+      if (k === 'Enter') {
+        if (d.focus === 'confirm') fxToDest();
+        else if (d.edit) { d.edit = false; render(); }
+        else { d.edit = true; d.prev = d.g[d.sel]; render(); }
+        eat(); return;
+      }
+      if (k === 'Backspace') { if (d.edit) { d.g[d.sel] = d.prev; d.edit = false; render(); } eat(); return; }
+      if (k.indexOf('Arrow') !== 0) return;
+      eat();
+      if (d.edit) {
+        const up = (k === 'ArrowUp' || k === 'ArrowRight');
+        const st = e.shiftKey ? 6 : (d.rep < 8 ? 1 : d.rep < 24 ? 2 : 4);
+        d.g[d.sel] = autoClamp(Math.round((d.g[d.sel] + (up ? st : -st)) * 10) / 10, IS_MIN, IS_MAX);
+        render(); return;
+      }
+      if (d.focus === 'confirm') { if (k === 'ArrowLeft') { d.focus = 'knobs'; d.sel = 2; render(); } return; }
+      if (k === 'ArrowLeft') d.sel = Math.max(0, d.sel - 1);
+      else if (k === 'ArrowRight') { if (d.sel === 2) d.focus = 'confirm'; else d.sel++; }
+      render();
+      return;
+    }
+    const d = fxIa, pts = d.c[d.band], last = pts.length - 1;
+    d.rep = e.repeat ? d.rep + 1 : 0;
+    if (k === 'Tab') { d.band = (d.band + (e.shiftKey ? 2 : 1)) % 3; d.sel = Math.min(d.sel, d.c[d.band].length - 1); d.focus = 'pts'; d.move = false; render(); eat(); return; }
+    if (k === 'Enter') {
+      if (d.focus === 'confirm') { if (d.timer) { clearInterval(d.timer); d.timer = null; } fxToDest(); }
+      else { d.move = !d.move; render(); }
+      eat(); return;
+    }
+    if (k === '+' || k === '=') { fxIaAdd(); eat(); return; }
+    if (k === 'Backspace' || k === 'Delete') { fxIaDel(); eat(); return; }
+    if (k.indexOf('Arrow') !== 0) return;
+    eat();
+    if (d.focus === 'confirm') { if (k === 'ArrowLeft') { d.focus = 'pts'; d.sel = last; render(); } return; }
+    const p = pts[d.sel];
+    if (d.move) {
+      if (k === 'ArrowUp' || k === 'ArrowDown') {
+        const st = e.shiftKey ? 6 : (d.rep < 8 ? 0.5 : d.rep < 24 ? 1.5 : 4);
+        p.v = autoClamp(Math.round((p.v + (k === 'ArrowUp' ? st : -st)) * 10) / 10, IS_MIN, IS_MAX);
+      } else {
+        const st = e.shiftKey ? 0.02 : (d.rep < 8 ? 0.002 : d.rep < 24 ? 0.005 : 0.02);
+        const lo = d.sel > 0 ? pts[d.sel - 1].t : 0, hi = d.sel < last ? pts[d.sel + 1].t : 1;
+        p.t = autoClamp(Math.round((p.t + (k === 'ArrowRight' ? st : -st)) * 10000) / 10000, lo, hi);
+      }
+      render(); return;
+    }
+    if (k === 'ArrowLeft') d.sel = Math.max(0, d.sel - 1);
+    else if (k === 'ArrowRight') { if (d.sel === last) d.focus = 'confirm'; else d.sel++; }
+    render();
+  });
+  (function initIsoMouse() {
+    const ap = document.getElementById('fxPanel');
+    if (!ap) return;
+    ap.addEventListener('click', (e) => {
+      if (state.mode !== 'effects' || confirming) return;
+      const m = e.target.closest ? e.target.closest('[data-isoc]') : null;
+      if (m && state.phase === 'fxIsoCh') { fxIsoChoice = +m.dataset.isoc; if (fxIsoChoice) iaStart(); else isoStart(); return; }
+      const b = e.target.closest ? e.target.closest('[data-iab]') : null;
+      if (b && state.phase === 'fxIa') { fxIa.band = +b.dataset.iab; fxIa.sel = Math.min(fxIa.sel, fxIa.c[fxIa.band].length - 1); fxIa.focus = 'pts'; fxIa.move = false; render(); return; }
+      if (state.phase === 'fxIa' && e.target.id === 'fxIaPlus') simKey('+');
+      else if (state.phase === 'fxIa' && e.target.id === 'fxIaBs') simKey('Backspace');
+    });
+    const cbx = document.getElementById('confirmBox');
+    if (cbx) cbx.addEventListener('click', (e) => {
+      if (state.mode !== 'effects' || confirming || !cbx.classList.contains('visible')) return;
+      if (state.phase === 'fxIso') { fxIso.focus = 'confirm'; fxIso.edit = false; }
+      else if (state.phase === 'fxIa') fxIa.focus = 'confirm';
+      else return;
+      e.stopImmediatePropagation();
+      simKey('Enter');
+    }, true);
+    fxKnobMouse({ cv: 'fxIsoCv', phase: 'fxIso', d: fxIso, n: 3, cy: H => H - 103,
+      begin: i => { fxIso.prev = fxIso.g[i]; }, get: i => fxIso.g[i],
+      set: (i, v0, dy, fine) => { fxIso.g[i] = autoClamp(fxRound(v0 + dy * (fine ? 72 / 800 : 72 / 160), fine ? 0.1 : 0.5), IS_MIN, IS_MAX); } });
+    const cv = document.getElementById('fxIaCv');
+    if (!cv) return;
+    cv.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || state.mode !== 'effects' || state.phase !== 'fxIa' || confirming) return;
+      const p = fxMouseXY(e, cv), g = fxIaGeo(p.W, p.H), d = fxIa, pts = d.c[d.band];
+      let hit = -1, best = 14;
+      pts.forEach((pt, i) => { const dd = Math.hypot(g.xL + pt.t * (g.xR - g.xL) - p.x, isoYof(pt.v, g) - p.y); if (dd < best) { best = dd; hit = i; } });
+      if (hit < 0) return;
+      e.preventDefault(); d.sel = hit; d.focus = 'pts'; d.move = true;
+      fxMouseDrag((ev) => {
+        const q = fxMouseXY(ev, cv), lo = hit > 0 ? pts[hit - 1].t : 0, hi = hit < pts.length - 1 ? pts[hit + 1].t : 1;
+        pts[hit].t = autoClamp(Math.round((q.x - g.xL) / (g.xR - g.xL) * 10000) / 10000, lo, hi);
+        pts[hit].v = autoClamp(Math.round(isoVof(q.y, g) * 10) / 10, IS_MIN, IS_MAX);
+        render();
+      }, () => { d.move = false; render(); });
+      render();
+    });
+    cv.addEventListener('dblclick', (e) => {
+      if (state.mode !== 'effects' || state.phase !== 'fxIa' || confirming) return;
+      const d = fxIa, pts = d.c[d.band]; if (pts.length >= 32) return;
+      const p = fxMouseXY(e, cv), g = fxIaGeo(p.W, p.H);
+      for (let i = 0; i < pts.length; i++) if (Math.hypot(g.xL + pts[i].t * (g.xR - g.xL) - p.x, isoYof(pts[i].v, g) - p.y) < 14) return;
+      const t = autoClamp(Math.round((p.x - g.xL) / (g.xR - g.xL) * 10000) / 10000, 0, 1);
+      const v = autoClamp(Math.round(isoVof(p.y, g) * 10) / 10, IS_MIN, IS_MAX);
+      let idx = pts.findIndex(pt => pt.t > t); if (idx < 0) idx = pts.length;
+      if ((idx > 0 && t - pts[idx - 1].t < 0.004) || (idx < pts.length && pts[idx].t - t < 0.004)) return;
+      pts.splice(idx, 0, { t: t, v: v }); d.sel = idx; d.focus = 'pts'; d.move = false;
+      render();
+    });
+  })();
+    // ===== MICROCORTE: PANTALLA AMPLIADA =====
+  (function mcZoomInit() {
+    const ch = document.querySelector('.chassis'), up = document.querySelector('.upper');
+    if (!ch || !up) return;
+    const st = document.createElement('style');
+    st.textContent = 'body.mc-zoom .pad-area, body.mc-zoom .fader-center-mount, body.mc-zoom .right-col > *:not(.upper) { visibility: hidden; }';
+    document.head.appendChild(st);
+    let on = false;
+    function apply(force) {
+      const want = state.mode === 'microCut' && state.phase === 'timeline';
+      if (want === on && !force) return;
+      on = want;
+      const s0 = Math.min(1, window.innerWidth / 1440, window.innerHeight / 900);
+      ch.style.transform = 'translate(-50%, -50%) scale(' + s0 + ')';
+      if (!on) { document.body.classList.remove('mc-zoom'); return; }
+      const cr = ch.getBoundingClientRect(), ur = up.getBoundingClientRect();
+      const px = 720 + ((ur.left + ur.width / 2) - (cr.left + cr.width / 2)) / s0;
+      const py = 450 + ((ur.top + ur.height / 2) - (cr.top + cr.height / 2)) / s0;
+      const Z = Math.max(s0, Math.min(window.innerWidth * 0.97 / (ur.width / s0), window.innerHeight * 0.97 / (ur.height / s0), 4));
+      ch.style.transform = 'translate(-50%, -50%) translate(' + (-(px - 720) * Z) + 'px, ' + (-(py - 450) * Z) + 'px) scale(' + Z + ')';
+      document.body.classList.add('mc-zoom');
+    }
+    const render_mc = render;
+    render = function () { const r = render_mc.apply(this, arguments); apply(false); return r; };
+    window.addEventListener('resize', () => { if (on) apply(true); });
+  })();
   function renderFxPanel() { if (renderFxAuto() || renderFxEq() || renderFxRv() || renderFxDl()) return; renderFxPanelFx0(); }
   function renderFxPanelFx0() {
     { const cb0 = document.getElementById('confirmBox'); if (cb0) cb0.classList.toggle('fx-top', state.mode === 'effects' && state.phase === 'fxFilter'); }
@@ -6927,7 +7687,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
       }
     } else if (state.phase === 'edit' && seq.cur) {
       BANKS.forEach((b, i) => {
-        h += '<div class="sq-bank' + inv(state.bank === b) + (seq.zone === 'bank' && state.bank === b ? ' sq-zone' : '') + '" style="left:' + (8 + (i % 4) * 24) + 'px; top:' + (i < 4 ? 8 : 32) + 'px" data-sq="b' + b + '">' + b + '</div>';
+        h += '<div class="sq-bank' + inv(seq.zone === 'bank' ? seq.bh === i : state.bank === b) + ((seq.zone === 'bank' || seq.zone === 'bankset') && state.bank === b ? ' sq-zone' : '') + '" style="left:' + (8 + (i % 4) * 24) + 'px; top:' + (i < 4 ? 8 : 32) + 'px" data-sq="b' + b + '">' + b + '</div>';
       });
       h += '<div class="sq-name">' + seq.cur.name + '</div>';
       if (seq.cur.sections.length > 1) h += '<div class="sq-sec">SECCIÓN ' + (seq.secIdx + 1) + '</div>';
@@ -6978,22 +7738,26 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     }
     if (state.phase === 'edit' && seq.cur) {
       if (k === 'p' || k === 'P') { if (!e.repeat) seqPlay(e.shiftKey); stop(); return; }
-      if (k === 'Enter') { if (!e.repeat && seq.zone === 'btn') seqBtn(seq.btnId); stop(); return; }
+      if (k === 'Enter') { if (!e.repeat && seq.zone === 'btn') seqBtn(seq.btnId); else if (!e.repeat && seq.zone === 'bank') { seq.zone = 'bankset'; selectBank(BANKS[seq.bh]); } stop(); return; }
       if (k === 'Backspace' || k === 'Delete') {
         if (seq.zone === 'grid') { seq.cur.sections[seq.secIdx][seq.r * 4 + seq.c] = null; render(); }
         stop(); return;
       }
       if (A) {
         if (seq.zone === 'grid') {
-          if (A === 'Left') { if (seq.c > 0) seq.c--; else seq.zone = 'bank'; }
+          if (A === 'Left') { if (seq.c > 0) seq.c--; else { seq.zone = 'bank'; seq.bh = Math.max(0, BANKS.indexOf(state.bank)); } }
           else if (A === 'Right') { if (seq.c < 3) seq.c++; else { seq.zone = 'btn'; if (!seqButtons().includes(seq.btnId)) seq.btnId = 'sec'; } }
           else if (A === 'Up') { if (seq.r > 0) seq.r--; }
           else if (A === 'Down') { if (seq.r < 3) seq.r++; }
+        } else if (seq.zone === 'bankset') {
+          if (A === 'Right' || A === 'Down') seq.zone = 'grid';
+          else { seq.zone = 'bank'; seq.bh = Math.max(0, BANKS.indexOf(state.bank)); }
         } else if (seq.zone === 'bank') {
           const bi = BANKS.indexOf(state.bank);
-          if (A === 'Left') { if (bi > 0) state.bank = BANKS[bi - 1]; }
-          else if (A === 'Right') { if (bi < BANKS.length - 1) state.bank = BANKS[bi + 1]; else seq.zone = 'grid'; }
-          else if (A === 'Down') seq.zone = 'grid';
+          if (A === 'Left') { if (seq.bh % 4 > 0) seq.bh--; }
+          else if (A === 'Right') { if (seq.bh % 4 < 3) seq.bh++; else seq.zone = 'grid'; }
+          else if (A === 'Up') { if (seq.bh > 3) seq.bh -= 4; }
+          else if (A === 'Down') { if (seq.bh < 4) seq.bh += 4; else seq.zone = 'grid'; }
         } else {
           const list = seqButtons(), i = list.indexOf(seq.btnId);
           if (A === 'Up' && i > 0) seq.btnId = list[i - 1];
@@ -7016,7 +7780,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
       if (state.mode !== 'sequence') return;
       if (ty === 'm') { seq.menuIdx = +rest; if (rest === '0') seqStartNew(); else { seq.openIdx = 0; state.phase = 'open'; render(); } }
       else if (ty === 'o') seqOpenItem(+rest);
-      else if (ty === 'b') { seq.zone = 'bank'; selectBank(rest); }
+      else if (ty === 'b') { seq.zone = 'bankset'; seq.bh = BANKS.indexOf(rest); selectBank(rest); }
       else if (ty === 'c') { seq.zone = 'grid'; seq.r = Math.floor(+rest / 4); seq.c = +rest % 4; render(); }
       else if (ty === 'x') { seq.zone = 'btn'; seq.btnId = rest; seqBtn(rest); }
     });
@@ -9335,6 +10099,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
       if (!el) return;
       const key = state.bank + padId;
       let badge = el.querySelector('.pad-loop-badge');
+      if (state.mode === 'drum') { if (badge) badge.remove(); return; }
       if (state.loopStates[key]) {
         if (!badge) { badge = document.createElement('span'); badge.className = 'pad-loop-badge'; badge.textContent = 'LOOP'; el.appendChild(badge); }
       } else { if (badge) badge.remove(); }
@@ -9904,7 +10669,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     const microCutHideLine = state.mode === 'microCut' && state.phase === 'timeline';
     const panHideLine = state.mode === 'pan' && state.phase === 'level';
     const captureHideLine = state.mode === 'capture' && (state.phase === 'setup' || state.phase === 'countdown' || state.phase === 'recording');
-    const exportHideLine = (state.mode === 'export' && (state.phase === 'setup' || state.phase === 'working')) || (state.mode === 'volume' && (state.phase === 'volChoose' || state.phase === 'auto')) || (state.mode === 'pan' && (state.phase === 'panChoose' || state.phase === 'panauto')) || (state.mode === 'effects' && (state.phase === 'fxMenu' || state.phase === 'fxFilter' || state.phase === 'fxChoose' || state.phase === 'fxAuto' || state.phase === 'fxEq' || state.phase === 'fxRv' || state.phase === 'fxDl'));
+    const exportHideLine = (state.mode === 'export' && (state.phase === 'setup' || state.phase === 'working')) || (state.mode === 'volume' && (state.phase === 'volChoose' || state.phase === 'auto')) || (state.mode === 'pan' && (state.phase === 'panChoose' || state.phase === 'panauto')) || (state.mode === 'effects' && (state.phase === 'fxMenu' || state.phase === 'fxFilter' || state.phase === 'fxChoose' || state.phase === 'fxAuto' || state.phase === 'fxEq' || state.phase === 'fxRv' || state.phase === 'fxDl' || state.phase === 'fxIsoCh' || state.phase === 'fxIso' || state.phase === 'fxIa'));
 
     if (isLineMode() && !getMultiGridConfig() && !(state.mode === 'delete' && state.phase === 'choose') && !(state.mode === 'volume' && state.phase === 'level') && !(state.mode === 'pan' && state.phase === 'level') && !(state.mode === 'adjust' && state.phase === 'input') && !(state.mode === 'load' && state.phase === 'file') && !sliceHideLine && !sliceLiveHideLine && !microCutHideLine && !captureHideLine && !exportHideLine){
       modeLine.classList.add('visible');
@@ -9998,7 +10763,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     const inConfirmPhase =
       (isLineMode() && state.phase === 'confirm' && state.mode !== 'slice' && state.mode !== 'sliceLive' && state.mode !== 'microCut') ||
       (state.mode === 'padMode' && state.phase === 'select') ||
-      (state.mode === 'volume' && state.phase === 'auto') || (state.mode === 'pan' && state.phase === 'panauto') || (state.mode === 'effects' && (state.phase === 'fxFilter' || state.phase === 'fxAuto' || state.phase === 'fxEq' || state.phase === 'fxRv' || state.phase === 'fxDl')) || (state.mode === 'tempo') ||
+      (state.mode === 'volume' && state.phase === 'auto') || (state.mode === 'pan' && state.phase === 'panauto') || (state.mode === 'effects' && (state.phase === 'fxFilter' || state.phase === 'fxAuto' || state.phase === 'fxEq' || state.phase === 'fxRv' || state.phase === 'fxDl' || state.phase === 'fxIso' || state.phase === 'fxIa')) || (state.mode === 'tempo') ||
       (state.mode === 'volume' && state.phase === 'level') ||
       (state.mode === 'pan' && state.phase === 'level') ||
       (state.mode === 'adjust' && state.phase === 'input') ||
@@ -10175,7 +10940,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
       const pad2 = n => String(n).padStart(2, '0');
       const safeTitle = state.title.trim().replace(/[^a-zA-Z0-9_\- ]/g, '').replace(/\s+/g, '_');
       const prefix = safeTitle !== '' ? safeTitle + '_' : 'sesion_';
-      const filename = `${prefix}${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}_${pad2(now.getHours())}-${pad2(now.getMinutes())}-${pad2(now.getSeconds())}.sample`;
+      const filename = `${prefix}${pad2(now.getDate())}-${pad2(now.getMonth()+1)}-${now.getFullYear()}_${pad2(now.getHours())}-${pad2(now.getMinutes())}-${pad2(now.getSeconds())}.sample`;
       a.href = url; a.download = filename;
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 120000);
@@ -10195,7 +10960,7 @@ state.padAudio[destKey] = 'Slice ' + originalName;
     const pad2 = n => String(n).padStart(2, '0');
     const safeTitle = state.title.trim().replace(/[^a-zA-Z0-9_\- ]/g, '').replace(/\s+/g, '_');
     const prefix = safeTitle !== '' ? safeTitle + '_' : 'sesion_';
-    const filename = `${prefix}${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}_${pad2(now.getHours())}-${pad2(now.getMinutes())}-${pad2(now.getSeconds())}.sample`;
+    const filename = `${prefix}${pad2(now.getDate())}-${pad2(now.getMonth()+1)}-${now.getFullYear()}_${pad2(now.getHours())}-${pad2(now.getMinutes())}-${pad2(now.getSeconds())}.sample`;
     a.href = url; a.download = filename;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
